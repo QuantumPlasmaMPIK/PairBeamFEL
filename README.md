@@ -36,6 +36,8 @@ These scripts are intended for analysis of the simulation outputs corresponding 
 
 At the repository level, these analysis scripts correspond to the paper figure generation workflow for **Fig. 1 to Fig. 4** of [arXiv:2603.15407](https://doi.org/10.48550/arXiv.2603.15407), respectively.
 
+In addition, the script called `FEL_1D_LSC_metric.py` located under this directory corresponds to the linearized one-dimensional FEL eigenvalue analysis of each simulation setup. Output numerical values match with the quoted ones in the main manuscript, such as the estimated resonant wavelength, pierce parameter, gain length, cooperation length, saturation power, and LSC metric. All setup parameters are preserved within the comment section at the bottom of the script. 
+
 ### 3. `Namelist_Files/`
 This directory contains the **input SMILEI namelist files** used to run the different simulation scenarios discussed in the main text of the manuscript:
 
