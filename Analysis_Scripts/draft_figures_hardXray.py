@@ -8,7 +8,8 @@ import scipy.constants
 from scipy.constants import epsilon_0, mu_0, h, c, e, m_e, electron_volt
 from scipy.constants import physical_constants
 import scipy.integrate as integrate
-from scipy.special import jv, erfcx
+from scipy.integrate import quad_vec
+from scipy.special import jv, erfcx, roots_legendre
 from scipy.ndimage import gaussian_filter1d
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
@@ -104,81 +105,21 @@ unit_dictionary = {"dimensions": ["3d_charge_density", "weight", "angle", "posit
 
 
 #########################################################################################################################################################
-"""Exact free-space on-axis longitudinal self-field of a rigid round bunch.
+"""Free-space, quasi-static on-axis field of a rigid round bunch.
+SI units: single-axis transverse rms [m], signed charge [C], longitudinal
+full length (uniform) or rms length (Gaussian) [m], field [V/m].
 
-All inputs use SI: radius [m], signed total_charge [C], full length [m]. The output is E_z [V/m].
-
-The bunch is uniform along z in [-length/2, length/2].  Transversely:
-  gaussian_profile=True : f(r) = exp(-r**2/(2*sigma**2))/(2*pi*sigma**2),
-                          radius = sigma_x = sigma_y, NOT rms radial size.
-  gaussian_profile=False: f(r) = 1/(pi*R**2) for r <= R, radius = R.
-
-The source translates at a constant axial velocity with Lorentz factor gamma.
-There are no conducting walls, acceleration/radiation fields, or evolution of
-its prescribed density.  The transverse distribution is integrated exactly;
-this is an on-axis reduction of the 3D Coulomb problem, not a line-charge model.
-
-For a flat-top longitudinal profile the integrated Green function can be
-applied to the whole occupied interval analytically.  No longitudinal source
-mesh, FFT, image bunches, finite-difference gradient, or empirical gamma factor
-is needed.  The returned sampling grid only samples the exact field.
-
-References:
+Reference:
   B. Li, NIM A 1055 (2023) 168541, doi:10.1016/j.nima.2023.168541,
     Eqs. (3)-(5), (11)-(13), (19);
-  V. Fusco, Beam Dynamics and Collective Effects in the SPARC Project,
-    Sec. 2.2, Eq. (2.5), https://inspirehep.net/files/ad988c605c5c7546cef0127f82d09dea
 """
 
 
-__all__ = ["E_z_onaxis", "E_z_onaxis_at", "profile_coordinates",
-           "slice_green_function", "N_PROFILE_POINTS"]
-
-N_PROFILE_POINTS = 4001  # 4*m+1 includes both bunch ends and the centre exactly.
-_NORMALIZED_GRID = np.linspace(-1.0, 1.0, N_PROFILE_POINTS)
-_GL_X, _GL_W = np.polynomial.legendre.leggauss(8)
-_GL_X = (_GL_X + 1.0) / 2.0
-_GL_W = _GL_W / 2.0
+FWHM_PER_RMS = 2*np.sqrt(2*np.log(2.0))
+N_PROFILE_POINTS = 4001
+_GL_X, _GL_W = roots_legendre(8)
+_GL_X, _GL_W = (_GL_X+1)/2, _GL_W/2
 _SQRT_PI = np.sqrt(np.pi)
-
-
-def _scalar(name, value):
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
-        raise TypeError(f"{name} must be a real scalar.")
-    value = float(value)
-    if not np.isfinite(value):
-        raise ValueError(f"{name} must be finite.")
-    return value
-
-
-def _boolean(name, value):
-    if not isinstance(value, (bool, np.bool_)):
-        raise TypeError(f"{name} must be True or False.")
-    return bool(value)
-
-
-def _parameters(radius, total_charge, length, gamma, gaussian_profile):
-    radius = _scalar("radius", radius)
-    total_charge = _scalar("total_charge", total_charge)
-    length = _scalar("length", length)
-    gamma = _scalar("gamma", gamma)
-    gaussian_profile = _boolean("gaussian_profile", gaussian_profile)
-    if radius <= 0 or length <= 0:
-        raise ValueError("radius and length must be strictly positive.")
-    if gamma < 1:
-        raise ValueError("gamma must be >= 1.")
-    aspect = gamma * (length / radius)
-    if not np.isfinite(aspect) or aspect <= 0:
-        raise ValueError("gamma*length/radius is outside the supported float64 range.")
-    return radius, total_charge, length, gamma, gaussian_profile, aspect
-
-
-def profile_coordinates(length):
-    """Coordinates [m] corresponding to E_z_onaxis: 4001 points on [-L, L]."""
-    length = _scalar("length", length)
-    if length <= 0:
-        raise ValueError("length must be strictly positive.")
-    return length * _NORMALIZED_GRID.copy()
 
 
 def _gaussian_kernel_shape(x):
@@ -202,139 +143,100 @@ def _gaussian_kernel_shape(x):
     return result
 
 
-def E_z_onaxis_at(z, radius, total_charge, length, gamma, gaussian_profile=True):
-    """Evaluate E_z [V/m] at arbitrary bunch-centred coordinates z [m].
+def slice_green_function(z_m, transverse_rms_m, gamma_z, *,
+                         transverse_current_profile_uniform=False):
+    """On-axis slice field per coulomb [V/(m C)]; z_m is the signed separation."""
+    z = np.asarray(z_m, dtype=float)
+    if transverse_current_profile_uniform:
+        R = 2 * transverse_rms_m  # disk radius for a given single-axis rms
+        t = gamma_z * np.abs(z) / R
+        h = np.hypot(1., t)
+        return np.sign(z) / (2*np.pi*epsilon_0*R**2 * h * (h+t))
+    x = gamma_z * np.abs(z) / (np.sqrt(2.) * transverse_rms_m)
+    return np.sign(z) * _gaussian_kernel_shape(x) / (4*np.pi*epsilon_0*transverse_rms_m**2)
 
-    Parameters otherwise match E_z_onaxis.  The z argument can be a scalar
-    or an array of any shape.  Use this helper for adaptive edge sampling or
-    points farther away than the main function's fixed interval [-L, L].
-    Positive z is toward the bunch head.  For Q>0, E_z>0 at z>0; use Q<0
-    for an electron bunch.
+
+def E_z_onaxis_at(z_m, transverse_rms_m, total_charge_C, gamma_z, *,
+                  transverse_current_profile_uniform=False,
+                  longitudinal_current_profile_uniform=True,
+                  longitudinal_full_length_m=None, longitudinal_rms_m=None):
+    """E_z [V/m] at centered coordinates [m]. Use negative charge for electrons.
+    Use the full length for a uniform bunch or sigma_z for a Gaussian.
     """
-    radius, q, length, gamma, gauss, aspect = _parameters(
-        radius, total_charge, length, gamma, gaussian_profile)
-    z_array = np.asarray(z, dtype=float)
-    if not np.all(np.isfinite(z_array)):
-        raise ValueError("All z coordinates must be finite.")
-    shape = z_array.shape
-    z_flat = z_array.reshape(-1)
-    if q == 0:
-        out = np.zeros_like(z_flat)
-    else:
-        u = np.abs(z_flat) / length
-        sign = np.sign(z_flat)
-        clipped = np.minimum(2.0*u, 1.0)
-        if not gauss:
-            # Rationalized difference of sqrt(1+t^2)-t.  In particular,
-            # b-a is evaluated from z directly, not by subtracting large
-            # nearly equal distances.  This preserves near-centre fields.
-            # Subtract dimensional coordinates BEFORE dividing. Near an
-            # edge, z/L - 1/2 would lose the tiny distance to the boundary.
-            a = (gamma / radius) * np.abs(np.abs(z_flat) - length/2)
-            b = (gamma / radius) * (np.abs(z_flat) + length/2)
-            ha, hb = np.hypot(1.0, a), np.hypot(1.0, b)
-            ratio = 1.0 + (a + b) / (ha + hb)
-            out = (q / (2.0*np.pi*epsilon_0*radius**2) * sign * clipped
-                   * ratio / (ha + a) / (hb + b))
-        else:
-            scale = gamma / (np.sqrt(2.0) * radius)
-            a = scale * np.abs(np.abs(z_flat) - length/2)
-            b = scale * (np.abs(z_flat) + length/2)
-            delta = scale * np.minimum(2*np.abs(z_flat), length)  # exact b-a
-            base = q / (4.0*np.pi*epsilon_0*radius**2)
-            out = np.empty_like(u)
-            close = delta <= 1.0e-3 * (1.0 + a)
-            far = ~close
-            out[far] = (base * np.sqrt(np.pi/2.0) / aspect
-                        * (erfcx(a[far]) - erfcx(b[far])))
-            # Avoid cancellation of nearly equal erfcx values. Integrate
-            # their derivative over the small interval using 8-point Gauss
-            # quadrature. This is a floating-point evaluation safeguard,
-            # not a longitudinal density-grid approximation.
+    z = np.asarray(z_m, dtype=float)
+    radius = 2*transverse_rms_m if transverse_current_profile_uniform else transverse_rms_m
+    size = longitudinal_full_length_m if longitudinal_current_profile_uniform else longitudinal_rms_m
+    if size is None or (longitudinal_full_length_m is not None and longitudinal_rms_m is not None):
+        raise ValueError("Supply only the length corresponding to the longitudinal profile.")
+    if size <= 0 or radius <= 0 or gamma_z < 1:
+        raise ValueError("Beam sizes must be positive and gamma_z >= 1.")
+
+    if longitudinal_current_profile_uniform:
+        # Analytic integral of the slice field between the two bunch ends.
+        a = (gamma_z/radius) * np.abs(np.abs(z) - size/2)
+        b = (gamma_z/radius) * (np.abs(z) + size/2)
+        fraction = np.minimum(2*np.abs(z)/size, 1.)
+        scale = np.sign(z) * total_charge_C / (4*np.pi*epsilon_0*radius**2)
+        if transverse_current_profile_uniform:
+            ha, hb = np.hypot(1., a), np.hypot(1., b)
+            return 2*scale*fraction * (1 + (a+b)/(ha+hb)) / (ha+a) / (hb+b)
+
+        field = np.sqrt(np.pi/2) * radius/(gamma_z*size) * (erfcx(a/np.sqrt(2)) - erfcx(b/np.sqrt(2)))
+        # Near the center, integrate the derivative to avoid subtracting nearly equal values.
+        delta = (gamma_z/radius) * np.minimum(2*np.abs(z), size)
+        close = delta <= 1e-3 * (np.sqrt(2.) + a)
+        if np.any(close):
             nodes = a[close, None] + delta[close, None] * _GL_X
-            average = _gaussian_kernel_shape(nodes) @ _GL_W
-            out[close] = base * clipped[close] * average
-            out *= sign
-    out = out.reshape(shape)
-    return float(out) if out.ndim == 0 else out
+            field = np.asarray(field)
+            field[close] = fraction[close] * (_gaussian_kernel_shape(nodes/np.sqrt(2)) @ _GL_W)
+        return scale * field
+
+    # Gaussian: pair opposite separations d*sigma_z and integrate the entire source.
+    u = np.abs(z) / size
+    aspect = gamma_z*size/radius
+    points = [0.125/aspect, 1/aspect, 8/aspect, 1., 3., 6.]
+    if np.any(u > 6):
+        centers = np.unique(np.round(u[u > 6]/3)*3)
+        points.extend((centers[:, None] + [-3., 0., 3.]).ravel())
+    integral, _, info = quad_vec(
+        lambda d: slice_green_function(d*size, transverse_rms_m, gamma_z,
+                       transverse_current_profile_uniform=transverse_current_profile_uniform)
+                  * np.exp(-0.5*(u-d)**2) * (-np.expm1(-2*u*d)),
+        0., np.inf, points=points, epsrel=3e-11, norm="max", full_output=True,
+        epsabs=2e-14/(4*np.pi*epsilon_0*max(radius, gamma_z*size)**2))
+    if not info.success:
+        raise ArithmeticError(info.message)
+    return np.sign(z) * total_charge_C * integral / np.sqrt(2*np.pi)
 
 
-def E_z_onaxis(radius, total_charge, length, gamma,
-               gaussian_profile=True, visualize_profile=False):
-    """Return the on-axis longitudinal electric-field array in V/m.
-
-    radius : float [m]
-        Gaussian: single-Cartesian-axis rms size sigma_x=sigma_y.
-        Uniform: physical radius of a round disk (half its full diameter).
-    total_charge : float [C]
-        Signed bunch charge; negative for electrons, positive for positrons.
-    length : float [m]
-        Full bunch length in the frame where the field is requested.
-        Bunch support is [-length/2, +length/2]
-    gamma : float, >=1
-        Axial bulk Lorentz factor relative to that observation frame.
-    gaussian_profile : bool, default True
-        Gaussian transverse density if True; uniform round disk otherwise.
-    visualize_profile : bool, default False
-        If True, plot E_z versus z in metres and mark the bunch boundaries.
-
-    Returns
-    -------
-    numpy.ndarray, shape (4001,)
-        Signed E_z in V/m, at np.linspace(-length, length, 4001).
-        Coordinates are also available from profile_coordinates(length).
-
-    The bunch's rest-frame counterpart uses the SAME radius and Q, length
-    gamma*length, and gamma=1.  Its field equals this array at corresponding
-    positions z_rest=gamma*z_lab.
-    A fixed uniform output grid can under-resolve a visually narrow edge
-    layer of width radius/gamma; the field at each sample is still evaluated
-    from the exact integral. Use E_z_onaxis_at for a refined display grid.
+def E_z_onaxis(transverse_rms_m, total_charge_C, gamma_z, *,
+               transverse_current_profile_uniform=False,
+               longitudinal_current_profile_uniform=True,
+               longitudinal_full_length_m=None, longitudinal_rms_m=None,
+               zeta=None, visualize_profile=False):
+    """Return and optionally plot E_z [V/m] at zeta [m]. If omitted, use
+    a uniform grid on [-L,L] or [-5 sigma_z,5 sigma_z].
     """
-    visualize = _boolean("visualize_profile", visualize_profile)
-    z = profile_coordinates(length)
-    field = E_z_onaxis_at(z, radius, total_charge, length, gamma,
-                         gaussian_profile=gaussian_profile)
-    if visualize:
+    if zeta is None:
+        span = longitudinal_full_length_m if longitudinal_current_profile_uniform else 5*longitudinal_rms_m
+        zeta = span * np.linspace(-1., 1., N_PROFILE_POINTS)
+    field = E_z_onaxis_at(zeta, transverse_rms_m, total_charge_C, gamma_z,
+        transverse_current_profile_uniform=transverse_current_profile_uniform,
+        longitudinal_current_profile_uniform=longitudinal_current_profile_uniform,
+        longitudinal_full_length_m=longitudinal_full_length_m, longitudinal_rms_m=longitudinal_rms_m)
+    if visualize_profile:
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(7.2, 4.2), constrained_layout=True)
-        ax.plot(z, field, lw=1.7, label=r"$E_z$ on axis")
-        ax.axvspan(-length/2, length/2, color="0.75", alpha=0.25,
-                   label="Bunch support")
-        ax.axvline(-length/2, color="0.5", ls=":", lw=1)
-        ax.axvline(length/2, color="0.5", ls=":", lw=1)
-        ax.axhline(0, color="0.6", lw=0.6)
-        ax.set(xlabel=r"Bunch-centred $z$ [m]", ylabel=r"$E_z$ [V/m]",
-               title=("Gaussian" if gaussian_profile else "Uniform disk")
-                     + " transverse density; longitudinal flat top")
+        ax.plot(zeta, field, lw=1.7)
+        half_window = longitudinal_full_length_m/2 if longitudinal_current_profile_uniform else FWHM_PER_RMS*longitudinal_rms_m
+        ax.axvspan(-half_window, half_window, color="0.7", alpha=0.25, label="LSC averaging window")
+        ax.axhline(0, color="0.5", lw=0.7)
+        ax.set(xlabel=r"Bunch-centered $\zeta$ [m]", ylabel=r"On-axis $E_z$ [V/m]")
         ax.ticklabel_format(axis="both", style="sci", scilimits=(-3, 3))
         ax.grid(alpha=0.2)
         ax.legend()
         plt.show()
     return field
-
-
-def slice_green_function(z, radius, gamma, gaussian_profile=True):
-    """On-axis slice kernel w(z), in V/(C m), for E=int w(z-z')lambda(z') dz'.
-
-    This helper is useful for verification or extensions to other longitudinal
-    profiles. Its rapidly varying kernel should be integrated over source
-    cells, rather than sampled naively on a coarse mesh. w(0)=0 is the
-    symmetric principal-value convention; one-sided limits are nonzero.
-    """
-    radius, _, _, gamma, gauss, _ = _parameters(
-        radius, 1.0, radius, gamma, gaussian_profile)
-    z = np.asarray(z, dtype=float)
-    if not np.all(np.isfinite(z)):
-        raise ValueError("All z coordinates must be finite.")
-    t = gamma * (np.abs(z) / radius)
-    if gauss:
-        out = np.sign(z) / (4*np.pi*epsilon_0*radius**2) * _gaussian_kernel_shape(t/np.sqrt(2))
-    else:
-        h = np.hypot(1.0, t)
-        out = np.sign(z) / (2*np.pi*epsilon_0*radius**2) / h / (h+t)
-    return float(out) if out.ndim == 0 else out
-
 
 
 #########################################################################################################################################################
@@ -445,16 +347,9 @@ def fel_eigenvalues(eta, rho, Gamma, kp=0.0, *, warm_beam=False, sigma_eta=0.0):
     """
     from scipy.optimize import root
 
-    eta, rho, Gamma, kp, sigma_eta = (
-        _scalar(name, value) for name, value in
-        [('eta', eta), ('rho', rho), ('Gamma', Gamma),
-         ('kp', kp), ('sigma_eta', sigma_eta)])
-    warm_beam = _boolean('warm_beam', warm_beam)
     if rho <= 0 or Gamma <= 0 or sigma_eta < 0:
         raise ValueError('rho and Gamma must be positive; sigma_eta >= 0.')
     s, mu, sigma = eta/rho, kp/Gamma, sigma_eta/rho
-    if not np.all(np.isfinite([s, mu, sigma])):
-        raise ValueError('Normalized parameters must be finite.')
     cold = np.roots([1.0, 2j*s, mu**2-s**2, -1j])
     if not warm_beam or sigma == 0:
         return cold*Gamma
@@ -516,6 +411,7 @@ def rho_1d(I, sigma_x, sigma_y, gamma, lam_u, K, JJ):
 
 # Fixed beam / undulator parameters (For HEATMAP Visualization)
 warm_beam = True  # False: cold cubic; True: Gaussian slice spread is considered in kinetic dispersion relation
+visualize_profile = False  # plot E_z on the same grid used for the LSC metric
 ###
 E_GeV = 17   # in GeV
 gamma = E_GeV * 1e3 / (physical_constants["electron mass energy equivalent in MeV"][0])    # relativistic Lorentz factor
@@ -527,18 +423,29 @@ K = 2                           # undulator parameter
 ku = 2 * math.pi / lam_u
 # Scan Ranges
 Q_vals = np.logspace(-12, -9, 150)#np.array([50e-12])      # total charge: in Coulombs
-Lb_vals = np.logspace(-8.2, -6, 150)#np.array([10e-6])    # bunch length: in meters
-###
+transverse_current_profile_uniform = False
+longitudinal_current_profile_uniform = True
+longitudinal_size_vals = np.logspace(-8.2, -6, 150)#np.array([10e-6])    # bunch length: in meters
+#######
 
 ######################
 
-rho_grid = np.zeros((len(Q_vals), len(Lb_vals)))
+rho_grid = np.zeros((len(Q_vals), len(longitudinal_size_vals)))
 P_sat3d_grid = np.zeros_like(rho_grid)
 DC_grid = np.zeros_like(rho_grid) # scaled DC detuning (eta_coherent / rho)
 Xi_grid = np.zeros_like(rho_grid)
 
+# Gauss-Legendre quadrature for uniform spatial averaging.
+# Sine mapping improves resolution near the bunch boundaries.
+# Weights account only for spatial integration, not charge density.
+x, w = roots_legendre(145)
+z_half = (1 + np.sin(np.pi*x/2)) / 4
+w_half = w * np.cos(np.pi*x/2)   # Jacobian; constant cancels in np.average
+z_fraction = np.r_[-z_half[::-1], z_half]
+dz_weights = np.r_[w_half[::-1], w_half]
+
 for i, Q in enumerate(Q_vals):
-    for j, Lb in enumerate(Lb_vals):
+    for j, size in enumerate(longitudinal_size_vals):
         log.debug("%d, %d", i, j)
 
         # Particle e.o.m. stats
@@ -549,8 +456,16 @@ for i, Q in enumerate(Q_vals):
         xi = K**2 / (4 + 2 * K**2)
         JJ = float(jv(0, xi) - jv(1, xi))
 
-        # Peak current
-        I = Q * c / Lb  # uniform longitudinal profile is assumed
+        # Peak current and averaging width (the Gaussian source is unbounded).
+        if longitudinal_current_profile_uniform:
+            Lb = size
+            I = abs(Q) * c / Lb
+            I_profile = np.full_like(z_fraction, I)
+        else:
+            sigma_z = size
+            Lb = 2 * FWHM_PER_RMS * sigma_z
+            I = abs(Q) * c / (np.sqrt(2*np.pi) * sigma_z)
+            I_profile = I * np.exp(-0.5 * (Lb * z_fraction / sigma_z)**2)
         log.debug("Beam Current (kA) -> %.2f", I / 1e3)
 
         # Radiation wavelength
@@ -564,7 +479,7 @@ for i, Q in enumerate(Q_vals):
         # --- Xie 3D correction (power gain length) ---
         sigma_r = np.sqrt(sigma_x * sigma_y)             # rms size (round-beam proxy)
         epsn = normalized_emittance * 1e-6               # [μm·rad] -> [m·rad]
-        sigma_eta = bunch_energy_spread / 1              # keep your slice proxy (1 / 3) or projected bunch spread ( / 1 )
+        sigma_eta = bunch_energy_spread
         Lambda_xie, Lg0, Lg3d, rho_eff, rho_perp, xdiag = xie_3d_from_rho(
             lambda_u=lam_u,
             lambda_r=Lambda_r,
@@ -598,33 +513,39 @@ for i, Q in enumerate(Q_vals):
         L_int = 18.0 * Lg   # demonstrative saturation distance
         log.debug("Saturation length (m) --> %.2f", L_int)
 
-        #### Longitudinal space-charge (LSC) field from IGF method for a given transverse profile
-        reduced_gamma = gamma / np.sqrt(1.0 + K**2 / 2.0)  # averaged longitudinal velocity under planar undulator via ultrarelativistic period average; Eq. (2.15) in FEL book.
-        E_0_electrostatic_model = E_z_onaxis(sigma_r, -Q, Lb * reduced_gamma, 1, True, False)
-        bunch_duration = len(E_0_electrostatic_model) / 2
-        E_0_electrostatic_model_finite_bunch = E_0_electrostatic_model[int(0.5*bunch_duration) : int(1.5*bunch_duration)]
-        E_eff = np.mean(np.abs(E_0_electrostatic_model_finite_bunch[:])) # mean longitudinal electric-field
-        log.debug("Calculated mean E_z (V/m) --> %.2f", E_eff)
+        #### Longitudinal space-charge (LSC) field from the integrated slice kernel
+        reduced_gamma = gamma / np.sqrt(1.0 + K**2 / 2.0)
+        zeta = Lb * z_fraction  # laboratory coordinates [m], positive toward head
+        profile = dict(transverse_current_profile_uniform=transverse_current_profile_uniform,
+                       longitudinal_current_profile_uniform=longitudinal_current_profile_uniform,
+                       longitudinal_full_length_m=Lb if longitudinal_current_profile_uniform else None,
+                       longitudinal_rms_m=None if longitudinal_current_profile_uniform else sigma_z)
+        E_z = E_z_onaxis(sigma_r, -abs(Q), reduced_gamma, zeta=zeta, visualize_profile=visualize_profile, **profile)
 
-        # Coherent energy detuning over L_int
-        eta_coh = e * E_eff * L_int / (gamma * m_e * c**2)
-        DC_grid[i, j] = eta_coh / rho
+        # Signed coherent energy detuning over L_int
+        eta_coh = -e * E_z * L_int / (gamma * m_e * c**2)
+        p_DC = eta_coh / rho
 
-        # Plasma term k_p / Gamma
-        n_e = Q / (math.pi * (1.25 * sigma_r)**2 * Lb * e) # uniform-width-equivalance
-        omega_p = n_e * e**2 / (epsilon_0 * m_e)
-        kp = np.sqrt((1.0 + K**2 / 2.0) * omega_p / (gamma**3 * c**2))
+        # On-axis density and local plasma term k_p / Gamma
+        area = (4 if transverse_current_profile_uniform else 2) * math.pi * sigma_r**2
+        n_e = I_profile / (e * c * area)
+        kp_profile = np.sqrt(n_e * e**2 / (epsilon_0 * m_e * c**2 * gamma * reduced_gamma**2))
         Gamma = 2.0 * ku * rho
-        mu = kp / Gamma if Gamma > 0 else 0.0
+        mu = kp_profile / Gamma
 
-        # Cumulative normalized LSC detuning parameter
-        Xi = math.sqrt((eta_coh / rho)**2 + mu**2)
+        # Form the metric locally, then integrate over the spatial window.
+        Lambda_LSC = np.hypot(p_DC, mu)
+        Xi = np.average(Lambda_LSC, weights=dz_weights)
         Xi_grid[i, j] = Xi
-        log.debug("LSC ingredients (DC, AC, total) --> %.3f , %.3f, %.3f", eta_coh / rho, mu, Xi_grid[i, j])
+        DC_grid[i, j] = np.average(np.abs(p_DC), weights=dz_weights)
+        log.debug("LSC spatial means (|DC|, AC, total) --> %.6f, %.6f, %.6f",
+                 DC_grid[i, j], np.average(mu, weights=dz_weights), Xi)
 
         # Eigenmodes: transverse-only coupling; spread enters the Gaussian once.
         Gamma_perp = 2.0 * ku * rho_perp
-        eta_total = eta_coh  # coherent mean detuning, without an RMS-spread offset
+        # Sample the actual +Lb/4 slice (the central node of the positive half).
+        idx = np.argmin(np.abs(zeta - Lb/4))
+        eta_total, kp = eta_coh[idx], kp_profile[idx]
         roots = fel_eigenvalues(eta_total, rho_perp, Gamma_perp, kp=kp,
                                warm_beam=warm_beam, sigma_eta=sigma_eta)
         a_with_LSC = roots[np.argmax(roots.real)] if roots.size else None
@@ -634,13 +555,12 @@ for i, Q in enumerate(Q_vals):
         # Zero denotes no resolved positive growth, not an invented eigenvalue.
         g_with_LSC = max(0.0, a_with_LSC.real) if a_with_LSC is not None else 0.0
         g_wo_LSC = max(0.0, a_wo_LSC.real) if a_wo_LSC is not None else 0.0
-        log.debug("Eigenvalue problem growing modes --> %.5f, %.5f, %.5f, %.5f, %.5f", rho_perp, sigma_eta, eta_total, g_wo_LSC, g_with_LSC)
+        log.debug("Eigenvalue problem growing modes (+Lb/4) --> %.5f, %.5f, %.5f, %.5f, %.5f", rho_perp, sigma_eta, eta_total, g_wo_LSC, g_with_LSC)
 
         # number of spikes from the cooperation_length / bunch_length
         cooperation_length = Lambda_r / (4*np.pi*rho)
-        log.debug("Coop. length (um), bunch length (um) --> %.6f, %.6f", cooperation_length*1e6,  Lb*1e6)
+        log.debug("Coop. length (um), window length (um) --> %.6f, %.6f", cooperation_length*1e6,  Lb*1e6)
         log.debug("Expected # of SASE spikes at saturation --> %d", max(1, int(np.rint(Lb / (2 * math.pi * cooperation_length)))) )
-
 
 
 
@@ -813,7 +733,7 @@ def get_RaDiO_Spectra(simulation_results_path, post_saturation_end_time, input_k
 
 
 ###
-def get_bunching_factors(simulation_folders):
+def get_bunching_factors(simulation_folders, index_range=[0,-1], transverse_coordinate_range=[450, 500], target_species="electron"):
     def phases_from_z(z, k):
         """Return phases θ = (k z) mod 2π for an array of positions z."""
         return np.mod(k * z, 2*np.pi)
@@ -865,9 +785,9 @@ def get_bunching_factors(simulation_folders):
             k_r = 2 * np.pi / radiation_wavelength_in_bunchrestframe  # forward radiation wavenumber in the simulation frame
             k_b = 2 * np.pi / microbunching_interval_in_bunchrestframe  # microbunching wavenumber in the simulation frame
 
-            timesteps = S.TrackParticles(species="electron", axes=["x"], sort=False, units=unit_dictionary["units"]).getTimesteps().astype(int)
-            start_time_index=25
-            end_time_index=-12
+            timesteps = S.TrackParticles(species=target_species, axes=["x"], sort=False, units=unit_dictionary["units"]).getTimesteps().astype(int)
+            start_time_index = index_range[0]
+            end_time_index = index_range[1]
             print("Timesteps for the bunch profile data --> ", len(timesteps), timesteps)
             colors = plt.colormaps["coolwarm"](np.linspace(0, 1, len(timesteps[start_time_index:end_time_index])))
             harmonic_id = int(1) # 1, 3, 5, .. --> odd harmonics
@@ -877,10 +797,10 @@ def get_bunching_factors(simulation_folders):
                 bunching_factors = []
                 microbunch_numbers = 20   # number of microbunches [SHOULD BE BALANCED]
                 slice_length = microbunch_numbers * microbunching_interval_in_bunchrestframe / harmonic_id  # slice length in bunch rest-frame (in um.)
-                top = 370
-                bottom = 350
+                top = transverse_coordinate_range[1]
+                bottom = transverse_coordinate_range[0]
                 diagnostics_axes = ["moving_x", "x", "y", "z", "px", "py", "pz", "w"]
-                ParticleTrackDiag = S.TrackParticles(species="electron", timesteps=timestep, axes=diagnostics_axes, sort=False, units=unit_dictionary["units"]) # for all enabled species within this tracking diagnostics
+                ParticleTrackDiag = S.TrackParticles(species=target_species, timesteps=timestep, axes=diagnostics_axes, sort=False, units=unit_dictionary["units"]) # for all enabled species within this tracking diagnostics
                 track_data = ParticleTrackDiag.getData()[timestep] # axis-based entries within a dictionary returned for a selected timestep (oth index for the specific timestep diagnostics, not cumulative)
                 weights = track_data["w"]
                 x = track_data["x"]
@@ -921,7 +841,7 @@ def get_bunching_factors(simulation_folders):
             #ax.set_ylim(0, 0.35)
             ax.tick_params(axis="both", which="major", labelsize=25, length=8, width=1.5, direction="out")
             fig.tight_layout()
-            fig.savefig(simulation_folder + "_bunchingfactor_profiles.png", dpi=300, bbox_inches="tight")
+            fig.savefig(simulation_folder + "_bunchingfactor_profiles_" + target_species + ".png", dpi=300, bbox_inches="tight")
             plt.close(fig)
 
         except Exception as error:
@@ -932,8 +852,12 @@ def get_bunching_factors(simulation_folders):
     from matplotlib.ticker import MaxNLocator
     mean1 = np.array(bunching_factor_statistics_dict[simulation_folders[0]+"_mean"][:])
     std1 = np.array(bunching_factor_statistics_dict[simulation_folders[0]+"_std"][:])
-    mean2 =  np.array(bunching_factor_statistics_dict[simulation_folders[1]+"_mean"][:])
-    std2 =  np.array(bunching_factor_statistics_dict[simulation_folders[1]+"_std"][:])
+    if len(simulation_folders) > 1:
+        mean2 =  np.array(bunching_factor_statistics_dict[simulation_folders[1]+"_mean"][:])
+        std2 =  np.array(bunching_factor_statistics_dict[simulation_folders[1]+"_std"][:])
+    else:
+        mean2=mean1
+        std2=std1
     step=np.arange(1,len(mean1)+1)
     plt.rcParams.update({'font.size':11, 'axes.spines.top':False,'axes.spines.right':False})
     fig, axes=plt.subplots(3,1,figsize=(10.5,11.5),sharex=True,gridspec_kw={'height_ratios':[2.2,1,1.1]}, layout='constrained')
@@ -961,7 +885,7 @@ def get_bunching_factors(simulation_folders):
     ax.set_title('Difference between profile means',loc='left')
     ax.xaxis.set_major_locator(MaxNLocator(integer=True,nbins=10))
     ax.grid(alpha=.2)
-    fig.savefig(simulation_folder + "bunching_factor_profile_evolution.png",dpi=220,bbox_inches='tight')
+    fig.savefig(simulation_folder + "_bunching_factor_profile_evolution_" + target_species + ".png",dpi=220,bbox_inches='tight')
     plt.close(fig)
     # Distribution-style comparison: mean±sd at selected steps (normal approximations, not measured histograms).
     from scipy.stats import norm
@@ -981,7 +905,7 @@ def get_bunching_factors(simulation_folders):
     ax.add_artist(l1)
     ax.legend(handles=[Line2D([0],[0],color='black',lw=2,label='Profile 1 — solid'),Line2D([0],[0],color='black',lw=2,ls='--',label='Profile 2 — dashed')],frameon=False,loc='upper left')
     ax.grid(alpha=.15)
-    fig.savefig(simulation_folder + "bunching_factor_profile_distribution.png", dpi=220, bbox_inches='tight')
+    fig.savefig(simulation_folder + "_bunching_factor_profile_distribution_" + target_species + ".png", dpi=220, bbox_inches='tight')
     plt.close(fig)
     plt.rcdefaults()
 
@@ -1004,7 +928,7 @@ def style_axis(ax, labelsize=30, ticksize=30):
 
 def plot_heatmap(subfig, ax):
     """Heatmap for hardXray setups besides the LSC metric curves."""
-    x, y = np.meshgrid(Lb_vals * 1e6, Q_vals * 1e12)
+    x, y = np.meshgrid(longitudinal_size_vals * 1e6, Q_vals * 1e12)
     hm = ax.pcolormesh(x, y, P_sat3d_grid / 1e9,
                        cmap='plasma', norm=LogNorm(vmin=1e2, vmax=2e6),
                        shading='auto')
@@ -1026,12 +950,12 @@ def plot_heatmap(subfig, ax):
     cb.set_ticklabels([rf"$10^{{{n}}}$" for n in range(3, 7)])
     cb.ax.tick_params(length=5, width=1.1, labelsize=24, pad=1)
 
-    cs = ax.contour(x, y, Xi_grid, levels=[0.45, 1.0, 2.0],
+    cs = ax.contour(x, y, Xi_grid, levels=[0.5, 1.0, 2.0],
                     linewidths=4,
                     colors=['lightskyblue', 'springgreen', 'crimson'],
                     linestyles='--')
     handles, _ = cs.legend_elements()
-    labels = [rf'$\Lambda_{{LSC}}\!=\!{level:g}$' for level in [0.4, 1, 2]]
+    labels = [rf'$\Lambda_{{LSC}}\!=\!{level:g}$' for level in [0.5, 1, 2]]
 
 
     ax.text(0.645, 0.63, r'$\mathrm{E_{b}\!\approx\!17\,GeV}$',
@@ -1137,7 +1061,7 @@ def plot_20kA_curve(subfig, ax):
 
 
     ### get bunching factor for high-harmonics
-    #get_bunching_factors(simulation_folders)
+    #get_bunching_factors(simulation_folders, [25, -12], [350, 370], "electron")
 
 
 
@@ -1218,6 +1142,7 @@ def plot_1MA_curve(subfig, ax):
         spine.set_color("#777777")
         spine.set_linewidth(0.8)
     axins.grid(False)
+
 
 
 
@@ -1305,7 +1230,7 @@ def plot_robustbess_1stHarmonic(subfig, ax):
 
 
 
-    ############ Charge imbalance
+    ############ Overlap shift
     simulation_folders = ["draft_hardXray_10nm_ep_2", "draft_hardXray_10nm_ep_OverlapShift005", "draft_hardXray_10nm_ep_OverlapShift01", "draft_hardXray_10nm_ep_OverlapShift015", "draft_hardXray_10nm_ep_OverlapShift02", ]
     post_saturation_end_times = [0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99]
     colors = [
@@ -1410,7 +1335,8 @@ def plot_robustbess_1stHarmonic(subfig, ax):
     # axis esthetics
     print("w_0 (in keV) --> ", main_freq)
 
-
+    ### get bunching factor for high-harmonics
+    #get_bunching_factors(simulation_folders, [20, -16], [470, 490], "electron")
 
 
 
