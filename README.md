@@ -63,6 +63,9 @@ These files correspond to the **X-ray scenarios**, including **two different cur
 
 These files correspond to the **gamma-regime proof-of-principle simulations** for the electron-only and pair-beam configurations.
 
+#### Hard X-ray regime
+There is also `hard_Xray` subfolder here, which includes all namelist files that have been used to simulate `20 kA` & `1 MA` spike current scenarios in hard X-ray regime together with robustness tests such as positron quality degradation, overlap shift and charge imbalance. 
+
 The namelists are not generic placeholder inputs: they explicitly document a **Lorentz-boosted SASE FEL setup**, including boosted-frame transformation logic, bunch initialization from lab-frame parameters, prescribed-field handling for the undulator, and external far-field radiation detector support.
 
 ### 4. `Demo/`
