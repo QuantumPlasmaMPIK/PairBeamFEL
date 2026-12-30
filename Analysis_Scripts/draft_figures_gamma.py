@@ -612,6 +612,15 @@ for simulation_results_path_index, simulation_results_path in enumerate(simulati
         else:
             normalized_y /= norm_value
 
+        # for pair beam, get the FWHM of the envelope
+        if simulation_results_path_index==0:
+            half_max = np.max(normalized_y) / 2.0
+            indices = np.where((normalized_y >= half_max) & (x_axis > 975) & (x_axis < 1200))[0]
+            FWHM_left = indices[0] / float(len(normalized_y))
+            FWHM_right = indices[-1] / float(len(normalized_y))
+            print( "FWHM_left index: ", FWHM_left, "FWHM_right index: ",  FWHM_right,
+                   "pulse duration (FWHM) in lab frame (in as.) --> ", (np.max(x_axis) - np.min(x_axis)) * (FWHM_right - FWHM_left) / (2 * reference_frame_gamma) * 1e-6 / c * 1e18 )
+
         if simulation_results_path_index == 0:  # ep case
             diagnostics_axes = ["moving_x", "x", "y", "z", "w"]
             ParticleTrackDiag = S.TrackParticles(species="electron_1", timesteps=timestep, axes=diagnostics_axes, sort=False, units=unit_dictionary["units"]) # for all enabled species within this tracking diagnostics
@@ -626,7 +635,7 @@ for simulation_results_path_index, simulation_results_path in enumerate(simulati
             bunch_x_sampled = bunch_x[idx]
             bunch_y_normalized_sampled = bunch_y_normalized[idx]
             sc = ax.scatter(bunch_x_sampled, bunch_y_normalized_sampled, facecolors='none', edgecolors="cyan", linewidths=0.3, s=1.0,
-                            label=r"pair beam ($\mathrm{\rho \approx 1.5\!\times\!10^{-3}, \, \sigma_{\delta} = 0.03\%, \, \epsilon_{n} = 0.1\,\mu m\text{-}rad}$)")
+                            label=r"pair beam ($\mathrm{\rho \approx 1.8\!\times\!10^{-3}, \, \sigma_{\delta} = 0.03\%, \, \epsilon_{n} = 0.1\,\mu m\text{-}rad}$)")
 
 
         (l1, ) = ax.plot(x_axis , normalized_y,
@@ -665,14 +674,11 @@ ax.tick_params(axis="x", which="major", labelsize=18, length=8, width=1.5, direc
 ax.tick_params(axis="y", which="major", labelsize=18, length=8, width=1.5, direction="in", colors="white", pad=-50)
 
 FWHM_start_end = [1015, 1110] # in um
-lab_frame_pulse_FWHM = (FWHM_start_end[-1] - FWHM_start_end[0]) / (2 * reference_frame_gamma) * 1e-6 / c * 1e18  ## in atto-seconds
-print("lab-frame pulse FWHM (as) expected: ", lab_frame_pulse_FWHM)
-
 ax.annotate(
     "", xy=(FWHM_start_end[-1], 0.49), xytext=(FWHM_start_end[0], 0.49),
     arrowprops=dict(arrowstyle="<->", lw=4, mutation_scale=19, color="goldenrod")  # width & head size
 )
-ax.text(0.495, 0.77, r"$\mathbf{\tau_{lab}\, \approx \, 3.5 \, as}$", fontfamily="sans-serif", fontsize=18, color="goldenrod", fontweight="bold", transform=ax.transAxes)
+ax.text(0.495, 0.77, r"$\mathbf{\tau_{lab}\, \approx \, 3.1 \, as}$", fontfamily="sans-serif", fontsize=18, color="goldenrod", fontweight="bold", transform=ax.transAxes)
 
 
 ax.text(0.01, 0.03, r"$\mathrm{t_{sim} = 3.1\,ps}$", fontfamily="sans-serif", fontsize=14, color="coral", fontweight="bold", transform=ax.transAxes)

@@ -271,6 +271,14 @@ for simulation_results_path_index, simulation_results_path in enumerate(simulati
         ax.plot(normalized_x_axis , normalized_y,  ## pulse axis is normalized, as it is directly fetched along the bunch
                 lw=lws[simulation_results_path_index], c=colors[simulation_results_path_index], label=labels[simulation_results_path_index])
         print((np.mean(FieldMatrix[x_bound_min:x_bound_max, y_bound_min:y_bound_max], axis=0)).shape)
+        # for pair beam, get the FWHM of the envelope
+        if simulation_results_path_index==0:
+            half_max = np.max(normalized_y) / 2.0
+            indices = np.where(normalized_y >= half_max)[0]
+            FWHM_left = indices[0] / float(len(normalized_y))
+            FWHM_right = indices[-1] / float(len(normalized_y))
+            print( "FWHM_left index: ", FWHM_left, "FWHM_right index: ",  FWHM_right,
+                   "pulse duration in lab frame (in fs.) --> ", np.max(transformed_x_axis) * (FWHM_right - FWHM_left) )
 
         if simulation_results_path_index == 0:
             transverse_box_shape = [S.namelist.Main.number_of_cells[1]]
@@ -320,19 +328,18 @@ ax.annotate(
 )
 ax.text(0.97, 0.01, "z", fontfamily="sans-serif", fontsize=24, color="k", transform=ax.transAxes)
 
-FWHM_left = 0.62
-FWHM_right = 0.72
-print("pulse duration in lab frame --> ", np.max(transformed_x_axis) * (FWHM_right - FWHM_left))
+FWHM_left_index = 0.62
+FWHM_right_index = 0.72
 ax.annotate(
-    "", xy=(FWHM_right, 0.5), xytext=(FWHM_left, 0.5),
+    "", xy=(FWHM_right_index, 0.5), xytext=(FWHM_left_index, 0.5),
     arrowprops=dict(arrowstyle="<->", lw=4, mutation_scale=7, color="k")  # width & head size
 )
 
-ax.text(0.48, 0.44, r"$\mathbf{\tau_{FWHM} \, \approx\, 530 \, as}$", fontfamily="sans-serif", fontsize=23, color="k", fontweight="bold", transform=ax.transAxes)
+ax.text(0.48, 0.44, r"$\mathbf{\tau_{FWHM} \, \approx\, 365 \, as}$", fontfamily="sans-serif", fontsize=23, color="k", fontweight="bold", transform=ax.transAxes)
 ax.text(0.38, 0.97, r"$\mathbf{P_{sat} \, \approx\, 0.25 \, TW}$", fontfamily="sans-serif", fontsize=24, color="k", fontstyle="italic", fontweight="bold", transform=ax.transAxes)
 
 ax.text(0.02, 0.60, r"$\mathrm{I  \approx 25 \, kA}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
-ax.text(0.02, 0.50, r"$\mathrm{\rho  \approx 3.5\!\times\!10^{-3}}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
+ax.text(0.02, 0.50, r"$\mathrm{\rho  \approx 4\!\times\!10^{-3}}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
 ax.text(0.02, 0.40, r"$\mathrm{L_{b}  \approx 2 \, \mu m}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
 ax.text(0.02, 0.30, r"$\mathrm{Q_{b}  \approx 165 \, pC}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
 
@@ -450,6 +457,14 @@ for simulation_results_path_index, simulation_results_path in enumerate(simulati
         ax.plot(normalized_x_axis, normalized_y,  ## pulse axis is normalized, as it is directly fetched along the bunch
                 lw=lws[simulation_results_path_index], c=colors[simulation_results_path_index], label=labels[simulation_results_path_index])
         print((np.mean(FieldMatrix[x_bound_min:x_bound_max, y_bound_min:y_bound_max], axis=0)).shape)
+        # for pair beam, get the FWHM of the envelope
+        if simulation_results_path_index==0:
+            half_max = np.max(normalized_y) / 2.0
+            indices = np.where(normalized_y >= half_max)[0]
+            FWHM_left = indices[0] / float(len(normalized_y))
+            FWHM_right = indices[-1] / float(len(normalized_y))
+            print( "FWHM_left index: ", FWHM_left, "FWHM_right index: ",  FWHM_right,
+                   "pulse duration in lab frame (in fs.) --> ", np.max(transformed_x_axis) * (FWHM_right - FWHM_left) )
 
         if simulation_results_path_index == 0:
             transverse_box_shape = [S.namelist.Main.number_of_cells[1]]
@@ -502,19 +517,18 @@ ax.annotate(
 ax.text(0.99, 0.01, "z", fontfamily="sans-serif", fontsize=24, color="k", transform=ax.transAxes)
 
 
-FWHM_left = 0.45
-FWHM_right = 0.57
-print("pulse duration in lab frame --> ", np.max(transformed_x_axis) * (FWHM_right - FWHM_left))
+FWHM_left_index = 0.45
+FWHM_right_index = 0.57
 ax.annotate(
-    "", xy=(FWHM_right, 0.5), xytext=(FWHM_left, 0.5),
+    "", xy=(FWHM_right_index, 0.5), xytext=(FWHM_left_index, 0.5),
     arrowprops=dict(arrowstyle="<->", lw=4, mutation_scale=8, color="k")  # width & head size
 )
 
-ax.text(0.43, 0.44, r"$\mathbf{\tau_{FWHM} \, \approx\, 345 \, as}$", fontfamily="sans-serif", fontsize=23, color="k", fontweight="bold", transform=ax.transAxes)
+ax.text(0.43, 0.44, r"$\mathbf{\tau_{FWHM} \, \approx\, 285 \, as}$", fontfamily="sans-serif", fontsize=23, color="k", fontweight="bold", transform=ax.transAxes)
 ax.text(0.28, 0.97, r"$\mathbf{P_{sat} \, \approx\, 1.85 \, TW}$", fontfamily="sans-serif", fontsize=24, color="k", fontstyle="italic", fontweight="bold", transform=ax.transAxes)
 
 ax.text(0.015, 0.60, r"$\mathrm{I  \approx 100 \, kA}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
-ax.text(0.015, 0.50, r"$\mathrm{\rho  \approx 6\!\times\!10^{-3}}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
+ax.text(0.015, 0.50, r"$\mathrm{\rho  \approx 7\!\times\!10^{-3}}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
 ax.text(0.015, 0.40, r"$\mathrm{L_{b}  \approx 1 \, \mu m}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
 ax.text(0.005, 0.30, r"$\mathrm{Q_{b}  \approx 330 \, pC}$", fontfamily="sans-serif", fontsize=21, color="k", fontstyle="italic", transform=ax.transAxes)
 
@@ -633,7 +647,7 @@ ax.tick_params(axis="both", which="major", labelsize=25, length=8, width=1.5, di
 
 ax.legend(fontsize=22, loc=[0.03, 0.10], frameon=True, markerscale=35)
 
-ax.text(0.41, 0.80, r"$\mathrm{b_{n} \approx 0.67 }$", fontfamily="sans-serif", color='indigo', fontsize=26, fontweight="bold",  transform=ax.transAxes)
+ax.text(0.41, 0.78, r"$|\mathrm{b}_1| \approx 0.67$", fontfamily="sans-serif", color='indigo', fontsize=28, fontweight="bold",  transform=ax.transAxes, zorder=100)
 
 ax.text(0.95, 0.77, r"e", fontfamily="sans-serif", fontsize=28, fontweight="bold", transform=ax.transAxes)
 
@@ -718,7 +732,7 @@ ax.tick_params(axis="both", which="major", labelsize=25, length=8, width=1.5, di
 
 ax.legend(fontsize=22, loc=[0.03, 0.10], frameon=True, markerscale=35)
 
-ax.text(0.41, 0.80, r"$\mathrm{b_{n} \approx 0.18 }$", fontfamily="sans-serif", color='indigo', fontsize=26, fontweight="bold",  transform=ax.transAxes)
+ax.text(0.41, 0.78,  r"$|\mathrm{b}_1| \approx 0.18$" , fontfamily="sans-serif", color='indigo', fontsize=26, fontweight="bold",  transform=ax.transAxes, zorder=100)
 
 ax.text(0.95, 0.77, r"f", fontfamily="sans-serif", fontsize=28, fontweight="bold", transform=ax.transAxes)
 
